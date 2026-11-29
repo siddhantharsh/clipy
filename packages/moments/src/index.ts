@@ -16,7 +16,11 @@ import {
   type LocalMomentInput,
   type LocalMomentPlan,
 } from "./generated/localMomentPlan.js";
+import type { ScreenMoment } from "./screen/detect.js";
+import { detectScreenMoments, type ScreenMomentOptions } from "./screen/video.js";
 
+export { DEFAULT_MAX_SCREEN_MOMENTS, ScreenChangeDetector, FRAME_WIDTH, FRAME_HEIGHT, type ScreenMoment } from "./screen/detect.js";
+export { detectScreenMoments, type ScreenMomentOptions } from "./screen/video.js";
 export {
   DEFAULT_OPENROUTER_MODEL,
   PROVIDER_BASE_URLS,
@@ -189,5 +193,35 @@ export async function planMoments(input: LocalMomentInput, options: PlanOptions 
     if (!provider || options.onModelFailure !== "rules" || signal.aborted) throw error;
     const { result: plan } = await runWithModelProvider(null, () => planLocalMoments(parsed, signal));
     return { plan, planner: "rules", modelFallback: String(describePlannerError(error).kind ?? "error") };
+  }
+}
+
+export interface VideoPlanResult extends PlanResult {
+  /** Screens chosen from the video itself; filled only when the plan has no moments. */
+  screenMoments: ScreenMoment[];
+  /** Set when the video could not be examined; the plan is still returned. */
+  screenError?: string;
+}
+
+/**
+ * planMoments for a recording whose video file is at hand. When gestures,
+ * clicks and speech give nothing (an imported video with no model, say), the
+ * moments come from what changed on screen instead of from nothing.
+ */
+export async function planMomentsForVideo(
+  input: LocalMomentInput,
+  videoPath: string,
+  options: PlanOptions & Omit<ScreenMomentOptions, "signal"> = {},
+): Promise<VideoPlanResult> {
+  const result = await planMoments(input, options);
+  if (result.plan.moments.length > 0) return { ...result, screenMoments: [] };
+  try {
+    const found = await detectScreenMoments(videoPath, options);
+    const last = input.durationMs - 1;
+    const screenMoments = found.map((m) => ({ ...m, timestamp_ms: Math.min(m.timestamp_ms, last), frame_at_ms: Math.min(m.frame_at_ms, last) }));
+    return { ...result, screenMoments };
+  } catch (error) {
+    options.signal?.throwIfAborted();
+    return { ...result, screenMoments: [], screenError: error instanceof Error ? error.message : String(error) };
   }
 }
